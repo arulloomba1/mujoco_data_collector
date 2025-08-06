@@ -32,6 +32,8 @@ class Viewport(QOpenGLWindow):
         self.opt = opt
         self.scn = scn
 
+        self.camera_id = 0  # Default to first camera
+
         self.width = 0
         self.height = 0
         self.scale = 1.0
@@ -42,6 +44,20 @@ class Viewport(QOpenGLWindow):
         self.timer.setInterval(1/60*1000)
         self.timer.timeout.connect(self.update)
         self.timer.start()
+
+    def set_camera(self, camera_id: int):
+        """Set the active camera. 0 = free camera, >0 = fixed camera (index-1)."""
+        self.camera_id = camera_id
+        self.update()
+
+    def _apply_selected_camera(self):
+        """Apply the selected camera: 0 = free, >0 = fixed."""
+        if self.camera_id == 0:
+            self.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+            self.cam.fixedcamid = -1
+        elif self.model.ncam > 0 and 1 <= self.camera_id <= self.model.ncam:
+            self.cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
+            self.cam.fixedcamid = self.camera_id - 1
 
     def mousePressEvent(self, event):
         self.__last_pos = event.position()
@@ -79,6 +95,7 @@ class Viewport(QOpenGLWindow):
 
     def paintGL(self) -> None:
         t = time.time()
+        self._apply_selected_camera()
         mujoco.mjv_updateScene(self.model, self.data, self.opt, None, self.cam, mujoco.mjtCatBit.mjCAT_ALL, self.scn)
         viewport = mujoco.MjrRect(0, 0, int(self.width * self.scale), int(self.height * self.scale))
         mujoco.mjr_render(viewport, self.scn, self.con)

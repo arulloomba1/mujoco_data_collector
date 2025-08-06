@@ -313,6 +313,17 @@ class MujocoArmController(ArmController):
         for i, joint in enumerate(self.joints):
             self.data.actuator(MUJOCO_SO100_PREFIX + joint.name).ctrl = self.joint_set_positions[i]
 
+    # def reset(self):
+    #     # Custom initial arm position
+    #     initial_qpos = [.53, -1.57, 1.22, 1.80, -.45, .50]
+    #     padded_qpos = list(initial_qpos) + [0.0] * (len(self.joints) - len(initial_qpos))
+    #     self.joint_set_positions = padded_qpos[:len(self.joints)]
+    #     self.joint_actual_positions = padded_qpos[:len(self.joints)]
+    #     self.joint_output_positions = padded_qpos[:len(self.joints)]
+    #     # Also set the MuJoCo simulation state
+    #     self.data.qpos[:len(initial_qpos)] = initial_qpos
+    #     mujoco.mj_forward(self.model, self.data)
+
 
 class So100ArmController(ArmController):
     """

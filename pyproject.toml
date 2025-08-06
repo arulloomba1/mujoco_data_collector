@@ -22,6 +22,8 @@ urdf2mjcf = ">=0.2.17"
 draccus = ">=0.10.0,<0.11"
 feetech-servo-sdk = ">=1.0.0"
 pytest = ">=8.3.5,<9"
+Pillow = "*"
+mediapy = "*"
 
 [tool.pytest.ini_options]
 pythonpath = [
@@ -41,3 +43,9 @@ pyyaml = ">=6.0.2,<7"
 pytorch = ">=2.6.0,<3"
 typing-extensions = ">=4.13.0,<5"
 tqdm = ">=4.67.1,<5"
+libgfortran = ">=14.2.0,<16"
+openblas = ">=0.3.29,<0.4"
+numpy = ">=2.2.6,<3"
+huggingface_hub = ">=0.31.4,<0.33"
+pandas = ">=2.2.3,<3"
+pyarrow = ">=20.0.0,<21"

@@ -1,8 +1,8 @@
 import pathlib
-
+import os
+import datetime
 import mujoco
 import numpy as np
-import os
 import qtawesome as qta
 from PySide6.QtCore import QSettings, Qt, Signal, Slot, QSize
 from PySide6.QtGui import QGuiApplication, QFont
@@ -77,15 +77,16 @@ class Window(QMainWindow):
     Main window for the application
     """
 
-    def __init__(self) -> None:
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         super().__init__()
 
         # Initialize QSettings for saving and restoring values
         self.settings = QSettings("lh", "So100MujocoSim")
 
-        self.model = mujoco.MjModel.from_xml_path(str(pathlib.Path(__file__).parent.joinpath('xml/sim_scene.xml')))
+        self.model = model
+        self.data = data
+        from so100_mujoco_sim.arm_control import joints_from_model
         self.joints = joints_from_model(self.model)
-        self.data = mujoco.MjData(self.model)
         self.cam = self.create_free_camera()
         self.opt = mujoco.MjvOption()
         self.scn = mujoco.MjvScene(self.model, maxgeom=10000)
@@ -352,6 +353,60 @@ class Window(QMainWindow):
         self.connect_button = QPushButton("Connect")
         self.connect_button.clicked.connect(self._connect_robot)
 
+        # --- Camera selection dropdown ---
+        camera_layout = QHBoxLayout()
+        camera_layout.setSpacing(4)
+        camera_layout.addWidget(QLabel("Camera view:"))
+        self.camera_names = ["Free"] + [mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_CAMERA, i) for i in range(self.model.ncam)]
+        self.camera_dropdown = QComboBox()
+        self.camera_dropdown.addItems(self.camera_names)
+        self.camera_dropdown.setCurrentIndex(0)
+        self.selected_camera_id = 0
+        self.camera_dropdown.currentIndexChanged.connect(self._set_camera_view)
+        camera_layout.addWidget(self.camera_dropdown)
+        camera_layout.setStretch(1,1)
+
+        # --- Camera parameter sliders ---
+        self.camera_param_group = QGroupBox("Camera Parameters")
+        camera_param_layout = QVBoxLayout()
+        self.camera_param_group.setLayout(camera_param_layout)
+        self.camera_param_group.setVisible(False)
+
+        # Position sliders
+        self.cam_pos_sliders = []
+        for i, label in enumerate(["X", "Y", "Z"]):
+            hl = QHBoxLayout()
+            hl.addWidget(QLabel(label))
+            slider = QSlider(Qt.Horizontal)
+            slider.setMinimum(-200)
+            slider.setMaximum(200)
+            slider.setSingleStep(1)
+            slider.setValue(0)
+            slider.valueChanged.connect(lambda val, idx=i: self._on_cam_pos_slider(idx, val))
+            hl.addWidget(slider)
+            self.cam_pos_sliders.append(slider)
+            camera_param_layout.addLayout(hl)
+
+        # Orientation sliders (Euler angles in degrees)
+        self.cam_euler_sliders = []
+        for i, label in enumerate(["Yaw", "Pitch", "Roll"]):
+            hl = QHBoxLayout()
+            hl.addWidget(QLabel(label))
+            slider = QSlider(Qt.Horizontal)
+            slider.setMinimum(-180)
+            slider.setMaximum(180)
+            slider.setSingleStep(1)
+            slider.setValue(0)
+            slider.valueChanged.connect(lambda val, idx=i: self._on_cam_euler_slider(idx, val))
+            hl.addWidget(slider)
+            self.cam_euler_sliders.append(slider)
+            camera_param_layout.addLayout(hl)
+
+        # Print button
+        self.print_cam_btn = QPushButton("Print Camera Params")
+        self.print_cam_btn.clicked.connect(self._print_current_camera_params)
+        camera_param_layout.addWidget(self.print_cam_btn)
+
         # Dropdown for selecting the primary controller
         controller_layout = QHBoxLayout()
         controller_layout.setSpacing(4)
@@ -372,6 +427,8 @@ class Window(QMainWindow):
         layout.setSpacing(12)
         layout.addWidget(self._create_config_group())
         layout.addWidget(self.connect_button)
+        layout.addLayout(camera_layout)
+        layout.addWidget(self.camera_param_group)
         layout.addLayout(controller_layout)
         layout.addLayout(robot_control_layout)
         layout.addWidget(self._create_playback_and_record_group())
@@ -483,12 +540,202 @@ class Window(QMainWindow):
         mujoco.mj_resetData(self.model, self.data)
         self.th.reset()
 
+    def _set_camera_view(self, index: int):
+        self.selected_camera_id = index
+        if hasattr(self, 'viewport'):
+            self.viewport.set_camera(index)
+        # Show/hide camera param group
+        if index == 0:
+            self.camera_param_group.setVisible(False)
+        else:
+            self.camera_param_group.setVisible(True)
+            self._update_camera_param_sliders()
+
+    def _update_camera_param_sliders(self):
+        cam_idx = self.selected_camera_id - 1
+        pos = self.model.cam_pos[cam_idx]
+        for i in range(3):
+            self.cam_pos_sliders[i].blockSignals(True)
+            self.cam_pos_sliders[i].setValue(int(pos[i]*100))
+            self.cam_pos_sliders[i].blockSignals(False)
+        # Convert quaternion to euler angles (degrees)
+        quat = self.model.cam_quat[cam_idx]
+        euler = self._quat_to_euler(quat)
+        for i in range(3):
+            self.cam_euler_sliders[i].blockSignals(True)
+            self.cam_euler_sliders[i].setValue(int(np.degrees(euler[i])))
+            self.cam_euler_sliders[i].blockSignals(False)
+
+    def _on_cam_pos_slider(self, idx, val):
+        cam_idx = self.selected_camera_id - 1
+        self.model.cam_pos[cam_idx][idx] = val / 100.0
+        if hasattr(self, 'viewport'):
+            self.viewport.update()
+
+    def _on_cam_euler_slider(self, idx, val):
+        cam_idx = self.selected_camera_id - 1
+        # Get current euler, update idx, convert to quat
+        quat = self.model.cam_quat[cam_idx]
+        euler = list(self._quat_to_euler(quat))
+        euler[idx] = np.radians(val)
+        new_quat = self._euler_to_quat(*euler)
+        self.model.cam_quat[cam_idx][:] = new_quat
+        if hasattr(self, 'viewport'):
+            self.viewport.update()
+
+    def _print_current_camera_params(self):
+        if self.selected_camera_id == 0:
+            print("Free camera selected.")
+            return
+        cam_idx = self.selected_camera_id - 1
+        pos = self.model.cam_pos[cam_idx]
+        quat = self.model.cam_quat[cam_idx]
+        print(f"Camera {self.camera_names[self.selected_camera_id]} pos={list(pos)}, quat={list(quat)}")
+
+    def _quat_to_euler(self, quat):
+        # Returns (yaw, pitch, roll) in radians
+        import scipy.spatial.transform
+        r = scipy.spatial.transform.Rotation.from_quat([quat[1], quat[2], quat[3], quat[0]])
+        return r.as_euler('zyx', degrees=False)
+
+    def _euler_to_quat(self, yaw, pitch, roll):
+        import scipy.spatial.transform
+        r = scipy.spatial.transform.Rotation.from_euler('zyx', [yaw, pitch, roll], degrees=False)
+        q = r.as_quat()  # x, y, z, w
+        return [q[3], q[0], q[1], q[2]]
+
 
 if __name__ == "__main__":
     app = QApplication()
     app.setStyle('fusion')
     app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
-    w = Window()
+
+    # Create model and data
+    model = mujoco.MjModel.from_xml_path(str(pathlib.Path(__file__).parent.joinpath('xml/sim_scene.xml')))
+    data = mujoco.MjData(model)
+
+    # --- Load qpos phases from file ---
+    qpos_phases_path = str(pathlib.Path(__file__).parent.joinpath('so100_phases_qpos.txt'))
+    qpos_phases = np.loadtxt(qpos_phases_path)
+
+    # --- Record from all fixed cameras ---
+    num_cams = 1
+    all_frames = [[] for _ in range(num_cams)]
+    renderer = mujoco.Renderer(model, 480, 640)
+
+    def record_all_cameras():
+        for cam_id in range(num_cams):
+            renderer.update_scene(data, camera=4)
+            frame = renderer.render()
+            all_frames[cam_id].append(frame)
+
+    # ...
+    # In each simulation step, call record_all_cameras() instead of just rendering one frame
+
+    # initial_qpos = np.array([0, -3.14, 3.14, .87, 0, -0.20])
+    # # print(data.qpos)
+    # data.qpos[:6] = initial_qpos
+    # mujoco.mj_forward(model, data)
+    # # /print(data.qpos)
+
+    # # --- Use qpos_phases for each phase ---
+    # arm_joint_indices = [0, 1, 2, 3, 4, 5]
+    # steps = 75
+    # factor = 1.75
+    # current_qpos = data.qpos[arm_joint_indices].copy()
+    # for phase_idx, phase_qpos in enumerate(qpos_phases):
+    #     target_qpos = phase_qpos[:6]
+    #     # Comment out the old hardcoded target_qpos assignments for reference
+    #     # if phase_idx == 0:
+    #     #     target_qpos = np.array([.53, -1.2, 1.1, 1.80, -.45, .50])
+    #     # elif phase_idx == 1:
+    #     #     target_qpos = np.array([.53, -.8, 1, 1.77, -.52, .7])
+    #     # ... (repeat for all phases)
+    #     for t in range(steps):
+    #         interp = factor*(t + 1) / steps
+    #         target = current_qpos + (target_qpos - current_qpos) * interp
+    #         data.ctrl[:len(arm_joint_indices)] = target
+    #         mujoco.mj_step(model, data)
+    #         record_all_cameras()
+    #     current_qpos = target_qpos.copy()
+    
+    # target_qpos = np.array([0, -3.14, 3.14, .87, 0, -0.20])
+    # current_qpos = data.qpos[arm_joint_indices].copy()
+    # for t in range(steps):
+    #     interp = 2*(t + 1) / steps
+    #     target = current_qpos + (target_qpos - current_qpos) * interp
+    #     data.ctrl[:len(arm_joint_indices)] = target
+    #     mujoco.mj_step(model, data)
+    #     record_all_cameras()
+
+    # # --- Save all videos in a unique episode folder ---
+    # import mediapy as media
+    # video_root = os.path.join(os.path.dirname(__file__), 'video_data')
+    # os.makedirs(video_root, exist_ok=True)
+    # episode_name = 'episode_' + datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    # episode_dir = os.path.join(video_root, episode_name)
+    # os.makedirs(episode_dir, exist_ok=True)
+    # for cam_id, frames in enumerate(all_frames):
+    #     video_path = os.path.join(episode_dir, f'arm_move_cam{cam_id}.mp4')
+    #     media.write_video(video_path, frames, fps=30)
+    #     print(f'Saved video to {video_path}')
+    # print(f'All episode videos saved in: {episode_dir}')
+
+    w = Window(model, data)
     w.show()
+
     app.exec()
     w.th.stop()
+
+# for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
+#     target_qpos = np.array([.53, -.8, 1, 1.77, -.52, .7])
+#     current_qpos = data.qpos[arm_joint_indices].copy()
+#     for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
+#     target_qpos = np.array([.53, -.91, 1.03, 1.77, -.52, -.2])
+#     current_qpos = data.qpos[arm_joint_indices].copy()
+#     for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
+#     target_qpos = np.array([.53, -1.57, 1.22, 1.80, -.45, -.2])
+#     current_qpos = data.qpos[arm_joint_indices].copy()
+#     for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
+#     target_qpos = np.array([-.15, -1.35, 1.17, 1.09, -.45, -.2])
+#     current_qpos = data.qpos[arm_joint_indices].copy()
+#     for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
+#     target_qpos = np.array([-.15, -1.35, 1.17, 1.09, -.45, .5])
+#     current_qpos = data.qpos[arm_joint_indices].copy()
+#     for t in range(steps):
+#         interp = factor*(t + 1) / steps
+#         target = current_qpos + (target_qpos - current_qpos) * interp
+#         data.ctrl[:len(arm_joint_indices)] = target
+#         mujoco.mj_step(model, data)
+#         record_all_cameras()
+
